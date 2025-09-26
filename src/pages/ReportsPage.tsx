@@ -21,28 +21,32 @@ function ReportsPage() {
   const [selectedReport, setSelectedReport] = useState('overview');
   const [analytics, setAnalytics] = useState<any>(null);
   const [timeSeriesData, setTimeSeriesData] = useState<any[]>([]);
+  const [therapistSpecificData, setTherapistSpecificData] = useState<any>(null);
 
   useEffect(() => {
-    // Load analytics data
-    const currentAnalytics = updateAnalyticsFromCurrentData();
-    setAnalytics(currentAnalytics);
+    // Load therapist-specific analytics data
+    const therapistAnalytics = getTherapistSpecificAnalytics();
+    setAnalytics(therapistAnalytics);
+    setTherapistSpecificData(therapistAnalytics);
     
     // Generate time series data
-    const timeData = generateTimeSeriesData();
+    const timeData = generateTherapistTimeSeriesData();
     setTimeSeriesData(timeData);
     
     // Set up interval to refresh data
     const interval = setInterval(() => {
-      const updatedAnalytics = updateAnalyticsFromCurrentData();
+      const updatedAnalytics = getTherapistSpecificAnalytics();
       setAnalytics(updatedAnalytics);
-      setTimeSeriesData(generateTimeSeriesData());
+      setTherapistSpecificData(updatedAnalytics);
+      setTimeSeriesData(generateTherapistTimeSeriesData());
     }, 10000);
     
     // Listen for analytics updates
     const handleAnalyticsUpdate = () => {
-      const updatedAnalytics = updateAnalyticsFromCurrentData();
+      const updatedAnalytics = getTherapistSpecificAnalytics();
       setAnalytics(updatedAnalytics);
-      setTimeSeriesData(generateTimeSeriesData());
+      setTherapistSpecificData(updatedAnalytics);
+      setTimeSeriesData(generateTherapistTimeSeriesData());
     };
     
     window.addEventListener('mindcare-analytics-updated', handleAnalyticsUpdate);
@@ -53,12 +57,97 @@ function ReportsPage() {
     };
   }, []);
 
-  // Generate session data from time series
-  const sessionData = timeSeriesData.slice(-6).map((data, index) => ({
-    month: new Date(data.date).toLocaleDateString('en-US', { month: 'short' }),
-    sessions: data.sessions,
-    revenue: data.revenue
-  }));
+  // Function to get therapist-specific analytics
+  const getTherapistSpecificAnalytics = () => {
+    const allBookings = JSON.parse(localStorage.getItem('mindcare_bookings') || '[]');
+    
+    // Filter bookings for current therapist
+    const therapistBookings = allBookings.filter((booking: any) => 
+      booking.therapistName === user?.name || booking.therapistId === user?.id
+    );
+    
+    const completedSessions = therapistBookings.filter((b: any) => b.status === 'completed');
+    const totalSessions = therapistBookings.length;
+    const pendingSessions = therapistBookings.filter((b: any) => b.status === 'pending_confirmation').length;
+    
+    // Calculate revenue from therapist's completed bookings
+    const totalRevenue = completedSessions.reduce((sum: number, booking: any) => {
+      const amount = parseFloat(booking.amount?.replace('$', '') || '0');
+      return sum + amount;
+    }, 0);
+    
+    // Calculate unique patients for this therapist
+    const uniquePatients = new Set(therapistBookings.map((b: any) => b.patientId));
+    const totalPatients = uniquePatients.size;
+    
+    // Calculate this month's data
+    const oneMonthAgo = new Date();
+    oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+    const thisMonthBookings = therapistBookings.filter((b: any) => 
+      new Date(b.date || b.createdAt) >= oneMonthAgo
+    );
+    const monthlyRevenue = thisMonthBookings
+      .filter((b: any) => b.status === 'completed')
+      .reduce((sum: number, booking: any) => {
+        const amount = parseFloat(booking.amount?.replace('$', '') || '0');
+        return sum + amount;
+      }, 0);
+    
+    const newPatientsThisMonth = new Set(thisMonthBookings.map((b: any) => b.patientId)).size;
+    
+    return {
+      overview: {
+        totalSessions,
+        completedSessions: completedSessions.length,
+        pendingSessions,
+        totalPatients,
+        totalRevenue,
+        monthlyRevenue,
+        newPatientsThisMonth,
+        sessionCompletionRate: totalSessions > 0 ? (completedSessions.length / totalSessions) * 100 : 0,
+        averageSessionValue: completedSessions.length > 0 ? totalRevenue / completedSessions.length : 0,
+        revenueGrowthRate: 18.2 // This could be calculated based on historical data
+      }
+    };
+  };
+  
+  // Function to generate therapist-specific time series data
+  const generateTherapistTimeSeriesData = () => {
+    const allBookings = JSON.parse(localStorage.getItem('mindcare_bookings') || '[]');
+    const therapistBookings = allBookings.filter((booking: any) => 
+      booking.therapistName === user?.name || booking.therapistId === user?.id
+    );
+    
+    const last6Months = Array.from({ length: 6 }, (_, i) => {
+      const date = new Date();
+      date.setMonth(date.getMonth() - (5 - i));
+      const monthName = date.toLocaleDateString('en-US', { month: 'short' });
+      
+      // Filter bookings for this month
+      const monthBookings = therapistBookings.filter((booking: any) => {
+        const bookingDate = new Date(booking.date || booking.createdAt);
+        return bookingDate.getMonth() === date.getMonth() && 
+               bookingDate.getFullYear() === date.getFullYear();
+      });
+      
+      const completedThisMonth = monthBookings.filter((b: any) => b.status === 'completed');
+      const revenueThisMonth = completedThisMonth.reduce((sum: number, booking: any) => {
+        const amount = parseFloat(booking.amount?.replace('$', '') || '0');
+        return sum + amount;
+      }, 0);
+      
+      return {
+        month: monthName,
+        sessions: completedThisMonth.length,
+        revenue: revenueThisMonth
+      };
+    });
+    
+    return last6Months;
+  };
+  // Generate session data from therapist-specific time series
+  const sessionData = timeSeriesData;
+  
   const patientProgress = [
     { name: 'Excellent Progress', value: 35, color: '#10B981' },
     { name: 'Good Progress', value: 40, color: '#3B82F6' },
@@ -67,11 +156,11 @@ function ReportsPage() {
   ];
 
   const therapyTypes = [
-    { type: 'CBT', sessions: Math.floor((analytics?.sessions.totalSessions || 0) * 0.35), percentage: 35 },
-    { type: 'EMDR', sessions: Math.floor((analytics?.sessions.totalSessions || 0) * 0.22), percentage: 22 },
-    { type: 'Family Therapy', sessions: Math.floor((analytics?.sessions.totalSessions || 0) * 0.19), percentage: 19 },
-    { type: 'Group Therapy', sessions: Math.floor((analytics?.sessions.totalSessions || 0) * 0.14), percentage: 14 },
-    { type: 'Other', sessions: Math.floor((analytics?.sessions.totalSessions || 0) * 0.10), percentage: 10 }
+    { type: 'CBT', sessions: Math.floor((analytics?.overview.totalSessions || 0) * 0.35), percentage: 35 },
+    { type: 'EMDR', sessions: Math.floor((analytics?.overview.totalSessions || 0) * 0.22), percentage: 22 },
+    { type: 'Family Therapy', sessions: Math.floor((analytics?.overview.totalSessions || 0) * 0.19), percentage: 19 },
+    { type: 'Group Therapy', sessions: Math.floor((analytics?.overview.totalSessions || 0) * 0.14), percentage: 14 },
+    { type: 'Other', sessions: Math.floor((analytics?.overview.totalSessions || 0) * 0.10), percentage: 10 }
   ];
 
   const reports = [
@@ -108,28 +197,28 @@ function ReportsPage() {
   const stats = analytics ? [
     {
       title: 'Total Sessions',
-      value: analytics.sessions.totalSessions.toString(),
-      change: `${analytics.sessions.completedSessions} completed`,
+      value: analytics.overview.totalSessions.toString(),
+      change: `${analytics.overview.completedSessions} completed`,
       icon: Clock,
       color: 'from-blue-500 to-cyan-500'
     },
     {
       title: 'Total Patients',
-      value: (analytics.users.totalUsers - analytics.therapists.totalTherapists).toString(),
-      change: `${analytics.users.newUsersThisMonth} new this month`,
+      value: analytics.overview.totalPatients.toString(),
+      change: `${analytics.overview.newPatientsThisMonth} new this month`,
       icon: Users,
       color: 'from-green-500 to-teal-500'
     },
     {
       title: 'Monthly Revenue',
-      value: `$${analytics.revenue.monthlyRevenue.toLocaleString()}`,
-      change: `+${analytics.revenue.revenueGrowthRate}% from last month`,
+      value: `$${analytics.overview.monthlyRevenue.toLocaleString()}`,
+      change: `+${analytics.overview.revenueGrowthRate}% from last month`,
       icon: DollarSign,
       color: 'from-purple-500 to-pink-500'
     },
     {
       title: 'Completion Rate',
-      value: `${analytics.sessions.sessionCompletionRate.toFixed(1)}%`,
+      value: `${analytics.overview.sessionCompletionRate.toFixed(1)}%`,
       change: 'Session completion',
       icon: TrendingUp,
       color: 'from-orange-500 to-red-500'
@@ -158,6 +247,11 @@ function ReportsPage() {
                 theme === 'dark' ? 'text-gray-300' : 'text-gray-600'
               }`}>
                 Track your practice performance and patient outcomes
+              </p>
+              <p className={`text-sm ${
+                theme === 'dark' ? 'text-gray-400' : 'text-gray-500'
+              }`}>
+                Showing data for: {user?.name}
               </p>
             </div>
             <div className="flex space-x-2">
